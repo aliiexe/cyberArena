@@ -1,0 +1,102 @@
+# ===========================
+# Cyber Arena — Docker Compose
+# Full stack: Next.js + rCTF + Nginx + Redis + Postgres
+# ===========================
+
+services:
+  # === Nginx Reverse Proxy ===
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "80:80"
+      # - "443:443"  # Uncomment for SSL
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/cyber-arena-locations.conf:/etc/nginx/conf.d/cyber-arena-locations.conf:ro
+      # - ./nginx/ssl:/etc/nginx/ssl:ro  # Uncomment for SSL
+    depends_on:
+      - nextjs
+      - rctf
+    networks:
+      - cyber-arena
+    restart: unless-stopped
+
+  # === Next.js Frontend ===
+  nextjs:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      - NODE_ENV=production
+      - RCTF_URL=http://rctf:6000
+      - RCTF_TIMEOUT=10000
+    depends_on:
+      rctf:
+        condition: service_healthy
+    networks:
+      - cyber-arena
+    restart: unless-stopped
+
+  # === rCTF Backend ===
+  rctf:
+    image: redpwn/rctf:latest
+    environment:
+      - RCTF_DATABASE_URL=postgresql://rctf:${POSTGRES_PASSWORD:-rctf_dev_password}@postgres:5432/rctf
+      - RCTF_REDIS_URL=redis://redis:6379
+      - RCTF_ORIGIN=${RCTF_ORIGIN:-http://localhost}
+      - RCTF_NAME=Cyber Arena CTF
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - cyber-arena
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:6000/api/v1/scoreboard"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # === PostgreSQL ===
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      - POSTGRES_USER=rctf
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-rctf_dev_password}
+      - POSTGRES_DB=rctf
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - cyber-arena
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rctf"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # === Redis ===
+  redis:
+    image: redis:7-alpine
+    command: redis-server --maxmemory 128mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    networks:
+      - cyber-arena
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  cyber-arena:
+    driver: bridge

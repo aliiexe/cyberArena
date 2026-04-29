@@ -1,0 +1,89 @@
+# ===========================
+# Cyber Arena — Cloud Build CI/CD Pipeline
+#
+# Trigger: push to `main` branch
+# Steps:
+#   1. Build the Next.js Docker image
+#   2. Push to Artifact Registry
+#   3. Copy deploy files to the GCE VM
+#   4. SSH into VM and run the deploy script
+#
+# Required substitutions (set in Cloud Build trigger):
+#   _REGION  — GCP region, e.g. us-central1
+#   _ZONE    — VM zone, e.g. us-central1-a
+#   _VM_NAME — GCE instance name, e.g. cyber-arena-vm
+#   _DOMAIN  — your domain, e.g. cyberarena.example.com
+# ===========================
+
+substitutions:
+  _REGION: us-central1
+  _ZONE: us-central1-a
+  _VM_NAME: cyber-arena-vm
+  _DOMAIN: yourdomain.com
+
+steps:
+  # ── Step 1: Build Docker image ─────────────────────────────────────────────
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --file=Dockerfile
+      - --tag=${_REGION}-docker.pkg.dev/$PROJECT_ID/cyber-arena/app:$COMMIT_SHA
+      - --tag=${_REGION}-docker.pkg.dev/$PROJECT_ID/cyber-arena/app:latest
+      - --cache-from=${_REGION}-docker.pkg.dev/$PROJECT_ID/cyber-arena/app:latest
+      - --build-arg=BUILDKIT_INLINE_CACHE=1
+      - .
+    env:
+      - DOCKER_BUILDKIT=1
+
+  # ── Step 2: Push to Artifact Registry ─────────────────────────────────────
+  - id: push
+    name: gcr.io/cloud-builders/docker
+    args:
+      - push
+      - --all-tags
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/cyber-arena/app
+    waitFor: [build]
+
+  # ── Step 3: Copy deployment files to VM ───────────────────────────────────
+  - id: copy-files
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        gcloud compute scp \
+          --zone=${_ZONE} \
+          --recurse \
+          docker-compose.yml \
+          docker-compose.prod.yml \
+          nginx \
+          deploy/deploy.sh \
+          ${_VM_NAME}:/opt/cyber-arena/
+    waitFor: [push]
+
+  # ── Step 4: Deploy on the VM ──────────────────────────────────────────────
+  - id: deploy
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        gcloud compute ssh ${_VM_NAME} \
+          --zone=${_ZONE} \
+          --command="
+            export IMAGE_TAG=${COMMIT_SHA} && \
+            export PROJECT_ID=${PROJECT_ID} && \
+            export REGISTRY=${_REGION}-docker.pkg.dev && \
+            bash /opt/cyber-arena/deploy.sh
+          "
+    waitFor: [copy-files]
+
+# Push the COMMIT_SHA-tagged image as a build artifact
+images:
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/cyber-arena/app:$COMMIT_SHA
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/cyber-arena/app:latest
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  machineType: E2_HIGHCPU_8   # faster builds
